@@ -4,8 +4,13 @@ let board = [];
 const rows = 9;
 const columns = 9;
 let score = 0;
-let currTile = null;
-let otherTile = null;
+
+let selectedTile = null;
+let dragStartTile = null;
+let startX = 0;
+let startY = 0;
+let hasSwiped = false;
+
 let gameInterval = null;
 let isAnimating = false;
 
@@ -13,343 +18,431 @@ const startButton = document.getElementById("startButton");
 startButton.addEventListener("click", startGame);
 
 function randomCandy() {
-    return candies[Math.floor(Math.random() * candies.length)];
+  return candies[Math.floor(Math.random() * candies.length)];
 }
 
 function startGame() {
-    const boardEl = document.getElementById("board");
-    boardEl.innerHTML = "";
-    board = [];
-    score = 0;
-    isAnimating = false;
-    document.getElementById("score").innerText = score;
+  const boardEl = document.getElementById("board");
+  boardEl.innerHTML = "";
+  boardEl.style.touchAction = "none"; // Prevents mobile screen scrolling while swiping
+  boardEl.style.userSelect = "none";
 
-    if (gameInterval) clearInterval(gameInterval);
+  board = [];
+  score = 0;
+  selectedTile = null;
+  dragStartTile = null;
+  isAnimating = false;
+  document.getElementById("score").innerText = score;
 
-    for (let r = 0; r < rows; r++) {
-        let row = [];
-        for (let c = 0; c < columns; c++) {
-            let tile = document.createElement("img");
-            tile.id = `${r}-${c}`;
-            tile.src = `./images/${randomCandy()}.png`;
+  if (gameInterval) clearInterval(gameInterval);
 
-            tile.addEventListener("dragstart", dragStart);
-            tile.addEventListener("dragover", dragOver);
-            tile.addEventListener("dragenter", dragEnter);
-            tile.addEventListener("dragleave", dragLeave);
-            tile.addEventListener("drop", dragDrop);
-            tile.addEventListener("dragend", dragEnd);
+  for (let r = 0; r < rows; r++) {
+    let row = [];
+    for (let c = 0; c < columns; c++) {
+      let tile = document.createElement("img");
+      tile.id = `${r}-${c}`;
+      tile.draggable = false; // Disable native browser image ghosting
+      tile.style.touchAction = "none";
 
-            boardEl.append(tile);
-            row.push(tile);
-        }
-        board.push(row);
+      let chosenCandy;
+      do {
+        chosenCandy = randomCandy();
+      } while (
+        (c >= 2 &&
+          row[c - 1].dataset.candy === chosenCandy &&
+          row[c - 2].dataset.candy === chosenCandy) ||
+        (r >= 2 &&
+          board[r - 1][c].dataset.candy === chosenCandy &&
+          board[r - 2][c].dataset.candy === chosenCandy)
+      );
+
+      tile.dataset.candy = chosenCandy;
+      tile.src = `./images/${chosenCandy}.png`;
+
+      // Unified Pointer Events for mouse, touch, and stylus
+      tile.addEventListener("pointerdown", handlePointerDown);
+
+      boardEl.append(tile);
+      row.push(tile);
     }
+    board.push(row);
+  }
 
-    gameInterval = window.setInterval(function () {
-        if (isAnimating) return;
-
-        // First drop any empty spaces (e.g., right after a crush finishes)
-        const didDrop = dropAndFillBoard();
-        if (didDrop) return;
-
-        // Once board is settled, check for new matches
-        crushCandy();
-    }, 100);
-}
-
-function dragStart() {
+  gameInterval = window.setInterval(function () {
     if (isAnimating) return;
-    currTile = this;
+
+    const didDrop = dropAndFillBoard();
+    if (didDrop) return;
+
+    crushCandy();
+  }, 100);
 }
 
-function dragOver(e) {
-    e.preventDefault();
+// Listen globally for move/up so fast swipes outside the tile still register
+window.addEventListener("pointermove", handlePointerMove);
+window.addEventListener("pointerup", handlePointerUp);
+window.addEventListener("pointercancel", resetPointerState);
+
+function handlePointerDown(e) {
+  if (isAnimating || this.dataset.candy === "blank") return;
+  if (e.pointerType === "mouse" && e.button !== 0) return; // Left-click only
+
+  dragStartTile = this;
+  startX = e.clientX;
+  startY = e.clientY;
+  hasSwiped = false;
 }
 
-function dragEnter(e) {
-    e.preventDefault();
+function handlePointerMove(e) {
+  if (!dragStartTile || hasSwiped || isAnimating) return;
+
+  const dx = e.clientX - startX;
+  const dy = e.clientY - startY;
+  const threshold = 20; // Minimum pixels to register a swipe
+
+  if (Math.abs(dx) < threshold && Math.abs(dy) < threshold) return;
+
+  hasSwiped = true;
+  clearSelection();
+
+  const [r, c] = dragStartTile.id.split("-").map(Number);
+  let targetR = r;
+  let targetC = c;
+
+  // Determine dominant swipe direction
+  if (Math.abs(dx) > Math.abs(dy)) {
+    targetC += dx > 0 ? 1 : -1;
+  } else {
+    targetR += dy > 0 ? 1 : -1;
+  }
+
+  // Ensure target tile is inside board boundaries
+  if (targetR >= 0 && targetR < rows && targetC >= 0 && targetC < columns) {
+    const targetTile = board[targetR][targetC];
+    attemptSwap(dragStartTile, targetTile);
+  }
+
+  dragStartTile = null;
 }
 
-function dragLeave() {}
+function handlePointerUp() {
+  if (!dragStartTile) return;
 
-function dragDrop() {
-    otherTile = this;
+  // If user didn't drag past threshold, treat interaction as a tap/click
+  if (!hasSwiped && !isAnimating) {
+    handleTileTap(dragStartTile);
+  }
+
+  resetPointerState();
 }
 
-function dragEnd() {
-    if (isAnimating || !currTile || !otherTile) return;
+function resetPointerState() {
+  dragStartTile = null;
+  hasSwiped = false;
+}
 
-    const tileA = currTile;
-    const tileB = otherTile;
-    currTile = null;
-    otherTile = null;
+function handleTileTap(clickedTile) {
+  if (clickedTile.dataset.candy === "blank") return;
 
-    if (tileA === tileB || tileA.src.includes("blank") || tileB.src.includes("blank")) {
-        return;
+  // 1. No tile selected yet -> select this tile
+  if (!selectedTile) {
+    selectTile(clickedTile);
+    return;
+  }
+
+  // 2. Tapped the already-selected tile -> deselect it
+  if (selectedTile === clickedTile) {
+    clearSelection();
+    return;
+  }
+
+  // 3. Tapped an adjacent tile -> swap them
+  if (areAdjacent(selectedTile, clickedTile)) {
+    const firstTile = selectedTile;
+    clearSelection();
+    attemptSwap(firstTile, clickedTile);
+  } else {
+    // 4. Tapped a distant tile -> move selection to the new tile
+    selectTile(clickedTile);
+  }
+}
+
+function selectTile(tile) {
+  clearSelection();
+  selectedTile = tile;
+  tile.classList.add("selected");
+}
+
+function clearSelection() {
+  if (selectedTile) {
+    selectedTile.classList.remove("selected");
+    selectedTile = null;
+  }
+}
+
+function areAdjacent(tileA, tileB) {
+  const [r, c] = tileA.id.split("-").map(Number);
+  const [r2, c2] = tileB.id.split("-").map(Number);
+
+  return (
+    (c2 === c - 1 && r === r2) ||
+    (c2 === c + 1 && r === r2) ||
+    (r2 === r - 1 && c === c2) ||
+    (r2 === r + 1 && c === c2)
+  );
+}
+
+function attemptSwap(tileA, tileB) {
+  if (
+    isAnimating ||
+    !tileA ||
+    !tileB ||
+    tileA === tileB ||
+    tileA.dataset.candy === "blank" ||
+    tileB.dataset.candy === "blank" ||
+    !areAdjacent(tileA, tileB)
+  ) {
+    return;
+  }
+
+  isAnimating = true;
+
+  const rectA = tileA.getBoundingClientRect();
+  const rectB = tileB.getBoundingClientRect();
+  const deltaX = rectB.left - rectA.left;
+  const deltaY = rectB.top - rectA.top;
+
+  swapTileData(tileA, tileB);
+
+  tileA.classList.add("swapping");
+  tileB.classList.add("swapping");
+  tileA.style.transition = "none";
+  tileB.style.transition = "none";
+  tileA.style.transform = `translate(${deltaX}px, ${deltaY}px)`;
+  tileB.style.transform = `translate(${-deltaX}px, ${-deltaY}px)`;
+
+  void tileA.offsetWidth;
+
+  tileA.style.transition = "transform 0.2s ease-in-out";
+  tileB.style.transition = "transform 0.2s ease-in-out";
+  tileA.style.transform = "translate(0, 0)";
+  tileB.style.transform = "translate(0, 0)";
+
+  setTimeout(() => {
+    if (checkValid()) {
+      cleanupSwapStyles(tileA, tileB);
+      isAnimating = false;
+      crushCandy();
+    } else {
+      swapTileData(tileA, tileB);
+
+      tileA.style.transition = "none";
+      tileB.style.transition = "none";
+      tileA.style.transform = `translate(${deltaX}px, ${deltaY}px)`;
+      tileB.style.transform = `translate(${-deltaX}px, ${-deltaY}px)`;
+
+      void tileA.offsetWidth;
+
+      tileA.style.transition = "transform 0.2s ease-in-out";
+      tileB.style.transition = "transform 0.2s ease-in-out";
+      tileA.style.transform = "translate(0, 0)";
+      tileB.style.transform = "translate(0, 0)";
+
+      setTimeout(() => {
+        cleanupSwapStyles(tileA, tileB);
+        isAnimating = false;
+      }, 200);
     }
+  }, 200);
+}
 
-    let [r, c] = tileA.id.split("-").map(Number);
-    let [r2, c2] = tileB.id.split("-").map(Number);
+function swapTileData(tileA, tileB) {
+  const tempSrc = tileA.src;
+  const tempCandy = tileA.dataset.candy;
 
-    let isAdjacent =
-        (c2 === c - 1 && r === r2) ||
-        (c2 === c + 1 && r === r2) ||
-        (r2 === r - 1 && c === c2) ||
-        (r2 === r + 1 && c === c2);
+  tileA.src = tileB.src;
+  tileA.dataset.candy = tileB.dataset.candy;
 
-    if (!isAdjacent) return;
-
-    // Lock game loop while tiles animate
-    isAnimating = true;
-
-    // Measure exact pixel distance between the two tiles (accounts for grid gaps/borders)
-    const rectA = tileA.getBoundingClientRect();
-    const rectB = tileB.getBoundingClientRect();
-    const deltaX = rectB.left - rectA.left;
-    const deltaY = rectB.top - rectA.top;
-
-    // 1. Swap image sources immediately
-    const imgA = tileA.src;
-    const imgB = tileB.src;
-    tileA.src = imgB;
-    tileB.src = imgA;
-
-    // 2. Offset each tile back to its partner's starting spot without transition
-    tileA.classList.add("swapping");
-    tileB.classList.add("swapping");
-    tileA.style.transition = "none";
-    tileB.style.transition = "none";
-    tileA.style.transform = `translate(${deltaX}px, ${deltaY}px)`;
-    tileB.style.transform = `translate(${-deltaX}px, ${-deltaY}px)`;
-
-    // Force browser reflow so starting offsets register
-    void tileA.offsetWidth;
-
-    // 3. Slide both tiles smoothly to their new positions (0, 0)
-    tileA.style.transition = "transform 0.2s ease-in-out";
-    tileB.style.transition = "transform 0.2s ease-in-out";
-    tileA.style.transform = "translate(0, 0)";
-    tileB.style.transform = "translate(0, 0)";
-
-    // 4. Wait 200ms for the swap animation to finish, then validate
-    setTimeout(() => {
-        if (checkValid()) {
-            // Valid move: clean up inline styles and immediately crush
-            cleanupSwapStyles(tileA, tileB);
-            isAnimating = false;
-            crushCandy();
-        } else {
-            // Invalid move: swap images back and slide them to their original spots
-            tileA.src = imgA;
-            tileB.src = imgB;
-
-            tileA.style.transition = "none";
-            tileB.style.transition = "none";
-            tileA.style.transform = `translate(${deltaX}px, ${deltaY}px)`;
-            tileB.style.transform = `translate(${-deltaX}px, ${-deltaY}px)`;
-
-            void tileA.offsetWidth;
-
-            tileA.style.transition = "transform 0.2s ease-in-out";
-            tileB.style.transition = "transform 0.2s ease-in-out";
-            tileA.style.transform = "translate(0, 0)";
-            tileB.style.transform = "translate(0, 0)";
-
-            setTimeout(() => {
-                cleanupSwapStyles(tileA, tileB);
-                isAnimating = false;
-            }, 200);
-        }
-    }, 200);
+  tileB.src = tempSrc;
+  tileB.dataset.candy = tempCandy;
 }
 
 function cleanupSwapStyles(tileA, tileB) {
-    [tileA, tileB].forEach((tile) => {
-        tile.classList.remove("swapping");
-        tile.style.transition = "";
-        tile.style.transform = "";
-    });
+  [tileA, tileB].forEach((tile) => {
+    tile.classList.remove("swapping");
+    tile.style.transition = "";
+    tile.style.transform = "";
+  });
 }
 
-
 function crushCandy() {
-    const tilesToCrush = new Set();
+  const tilesToCrush = new Set();
 
-    findMatches(5, 50, tilesToCrush);
-    findMatches(4, 40, tilesToCrush);
-    findMatches(3, 30, tilesToCrush);
+  findMatches(5, 50, tilesToCrush);
+  findMatches(4, 40, tilesToCrush);
+  findMatches(3, 30, tilesToCrush);
 
-    if (tilesToCrush.size > 0) {
-        isAnimating = true;
-        document.getElementById("score").innerText = score;
+  if (tilesToCrush.size > 0) {
+    isAnimating = true;
+    clearSelection();
+    document.getElementById("score").innerText = score;
+    tilesToCrush.forEach((tile) => tile.classList.add("crushing"));
 
-        tilesToCrush.forEach((tile) => tile.classList.add("crushing"));
-
-        setTimeout(() => {
-            tilesToCrush.forEach((tile) => {
-                tile.classList.remove("crushing");
-                tile.src = "./images/blank.png";
-            });
-            isAnimating = false;
-        }, 300);
-    }
+    setTimeout(() => {
+      tilesToCrush.forEach((tile) => {
+        tile.classList.remove("crushing");
+        tile.src = "./images/blank.png";
+        tile.dataset.candy = "blank";
+      });
+      isAnimating = false;
+    }, 300);
+  }
 }
 
 function findMatches(length, points, tilesToCrush) {
-    // Check rows
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c <= columns - length; c++) {
-            let group = [];
-            for (let i = 0; i < length; i++) {
-                group.push(board[r][c + i]);
-            }
-            if (isMatch(group, tilesToCrush)) {
-                group.forEach((tile) => tilesToCrush.add(tile));
-                score += points;
-                showScorePopup(group, points);
-            }
-        }
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c <= columns - length; c++) {
+      let group = [];
+      for (let i = 0; i < length; i++) {
+        group.push(board[r][c + i]);
+      }
+      if (isMatch(group, tilesToCrush)) {
+        group.forEach((tile) => tilesToCrush.add(tile));
+        score += points;
+        showScorePopup(group, points);
+      }
     }
+  }
 
-    // Check columns
-    for (let c = 0; c < columns; c++) {
-        for (let r = 0; r <= rows - length; r++) {
-            let group = [];
-            for (let i = 0; i < length; i++) {
-                group.push(board[r + i][c]);
-            }
-            if (isMatch(group, tilesToCrush)) {
-                group.forEach((tile) => tilesToCrush.add(tile));
-                score += points;
-                showScorePopup(group, points);
-            }
-        }
+  for (let c = 0; c < columns; c++) {
+    for (let r = 0; r <= rows - length; r++) {
+      let group = [];
+      for (let i = 0; i < length; i++) {
+        group.push(board[r + i][c]);
+      }
+      if (isMatch(group, tilesToCrush)) {
+        group.forEach((tile) => tilesToCrush.add(tile));
+        score += points;
+        showScorePopup(group, points);
+      }
     }
+  }
+}
+
+function isMatch(group, tilesToCrush) {
+  const firstCandy = group[0].dataset.candy;
+  if (!firstCandy || firstCandy === "blank") return false;
+  if (group.some((tile) => tilesToCrush.has(tile))) return false;
+
+  return group.every((tile) => tile.dataset.candy === firstCandy);
 }
 
 function showScorePopup(group, points) {
-    // Target the center tile of the matched group
-    const middleTile = group[Math.floor(group.length / 2)];
-    const rect = middleTile.getBoundingClientRect();
+  const middleTile = group[Math.floor(group.length / 2)];
+  const rect = middleTile.getBoundingClientRect();
 
-    const popup = document.createElement("span");
-    popup.className = "score-popup";
-    popup.innerText = `+${points}`;
+  const popup = document.createElement("span");
+  popup.className = "score-popup";
+  popup.innerText = `+${points}`;
+  popup.style.left = `${rect.left + rect.width / 2}px`;
+  popup.style.top = `${rect.top + rect.height / 2}px`;
 
-    // Position directly over the center of that tile
-    popup.style.left = `${rect.left + rect.width / 2}px`;
-    popup.style.top = `${rect.top + rect.height / 2}px`;
+  document.body.appendChild(popup);
 
-    document.body.appendChild(popup);
-
-    // Clean up DOM element once the 800ms animation finishes
-    setTimeout(() => {
-        popup.remove();
-    }, 800);
-}
-
-
-
-function isMatch(group, tilesToCrush) {
-    const firstSrc = group[0].src;
-    if (firstSrc.includes("blank")) return false;
-    if (group.every((tile) => tilesToCrush.has(tile))) return false;
-    return group.every((tile) => tile.src === firstSrc);
+  setTimeout(() => {
+    popup.remove();
+  }, 800);
 }
 
 function checkValid() {
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < columns - 2; c++) {
-            let candy1 = board[r][c];
-            let candy2 = board[r][c + 1];
-            let candy3 = board[r][c + 2];
-            if (candy1.src === candy2.src && candy2.src === candy3.src && !candy1.src.includes("blank")) {
-                return true;
-            }
-        }
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < columns - 2; c++) {
+      let candy1 = board[r][c].dataset.candy;
+      let candy2 = board[r][c + 1].dataset.candy;
+      let candy3 = board[r][c + 2].dataset.candy;
+      if (candy1 !== "blank" && candy1 === candy2 && candy2 === candy3) {
+        return true;
+      }
     }
-    for (let c = 0; c < columns; c++) {
-        for (let r = 0; r < rows - 2; r++) {
-            let candy1 = board[r][c];
-            let candy2 = board[r + 1][c];
-            let candy3 = board[r + 2][c];
-            if (candy1.src === candy2.src && candy2.src === candy3.src && !candy1.src.includes("blank")) {
-                return true;
-            }
-        }
+  }
+
+  for (let c = 0; c < columns; c++) {
+    for (let r = 0; r < rows - 2; r++) {
+      let candy1 = board[r][c].dataset.candy;
+      let candy2 = board[r + 1][c].dataset.candy;
+      let candy3 = board[r + 2][c].dataset.candy;
+      if (candy1 !== "blank" && candy1 === candy2 && candy2 === candy3) {
+        return true;
+      }
     }
-    return false;
+  }
 }
 
 function dropAndFillBoard() {
-    const fallingTiles = [];
-    const tileHeight = board[0][0].offsetHeight || 50;
+  const fallingTiles = [];
 
-    for (let c = 0; c < columns; c++) {
-        // 1. Collect all non-blank candies in this column with their original row
-        let existingCandies = [];
-        for (let r = 0; r < rows; r++) {
-            if (!board[r][c].src.includes("blank")) {
-                existingCandies.push({
-                    src: board[r][c].src,
-                    fromRow: r
-                });
-            }
-        }
+  const rowStep =
+    board.length > 1
+      ? board[1][0].getBoundingClientRect().top -
+        board[0][0].getBoundingClientRect().top
+      : board[0][0].offsetHeight || 50;
 
-        const missingCount = rows - existingCandies.length;
-        if (missingCount === 0) continue; // Column is already full
-
-        // 2. Generate new candies above the top of the board (negative fromRow)
-        let newCandies = [];
-        for (let i = 0; i < missingCount; i++) {
-            newCandies.push({
-                src: `./images/${randomCandy()}.png`,
-                fromRow: i - missingCount
-            });
-        }
-
-        // 3. Combine new candies (top) + existing candies (bottom)
-        const finalColumn = [...newCandies, ...existingCandies];
-
-        for (let r = 0; r < rows; r++) {
-            const tile = board[r][c];
-            const item = finalColumn[r];
-            const rowsDropped = r - item.fromRow;
-
-            tile.src = item.src;
-
-            if (rowsDropped > 0) {
-                // Instantly offset tile upward without transition
-                tile.style.transition = "none";
-                tile.style.transform = `translateY(${-rowsDropped * tileHeight}px)`;
-                fallingTiles.push(tile);
-            }
-        }
+  for (let c = 0; c < columns; c++) {
+    let existingCandies = [];
+    for (let r = 0; r < rows; r++) {
+      if (board[r][c].dataset.candy !== "blank") {
+        existingCandies.push({
+          candy: board[r][c].dataset.candy,
+          fromRow: r,
+        });
+      }
     }
 
-    if (fallingTiles.length === 0) return false;
+    const missingCount = rows - existingCandies.length;
+    if (missingCount === 0) continue;
 
-    // Lock game loop while candies fall
-    isAnimating = true;
+    let newCandies = [];
+    for (let i = 0; i < missingCount; i++) {
+      newCandies.push({
+        candy: randomCandy(),
+        fromRow: i - missingCount,
+      });
+    }
 
-    // Force browser reflow so the starting translateY is registered
-    void document.getElementById("board").offsetHeight;
+    const finalColumn = [...newCandies, ...existingCandies];
 
-    // Re-enable CSS transition and slide all tiles to translateY(0)
+    for (let r = 0; r < rows; r++) {
+      const tile = board[r][c];
+      const item = finalColumn[r];
+      const rowsDropped = r - item.fromRow;
+
+      tile.dataset.candy = item.candy;
+      tile.src = `./images/${item.candy}.png`;
+
+      if (rowsDropped > 0) {
+        tile.style.transition = "none";
+        tile.style.transform = `translateY(${-rowsDropped * rowStep}px)`;
+        fallingTiles.push(tile);
+      }
+    }
+  }
+
+  if (fallingTiles.length === 0) return false;
+
+  isAnimating = true;
+  void document.getElementById("board").offsetHeight;
+
+  fallingTiles.forEach((tile) => {
+    tile.style.transition = "";
+    tile.style.transform = "translateY(0)";
+  });
+
+  setTimeout(() => {
     fallingTiles.forEach((tile) => {
-        tile.style.transition = "";
-        tile.style.transform = "translateY(0)";
+      tile.style.transform = "";
     });
+    isAnimating = false;
+  }, 250);
 
-    // Unlock after the 250ms CSS transition completes
-    setTimeout(() => {
-        fallingTiles.forEach((tile) => {
-            tile.style.transform = "";
-        });
-        isAnimating = false;
-    }, 250);
-
-    return true;
+  return true;
 }
